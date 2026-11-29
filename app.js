@@ -1,23 +1,38 @@
 (() => {
   const {
-    analyse, closeGaps, endpoints, fromStart, inside, distance, project, exportLayout, importLayout, AREA_EPS,
+    analyse, closeGaps, optimizeLayout, randomLayout, endpoints, fromStart, inside, distance, project,
+    exportLayout, readLayout, AREA_EPS,
   } = FenceGeometry;
   const $ = id => document.getElementById(id);
   const board = $('board');
   const canvas = $('canvas');
+  const fieldOverlay = $('field-overlay');
+  const showFieldNumbers = $('show-field-numbers');
+  const zoomScale = $('zoom-scale');
+  const defaultMinScale = Number(zoomScale.min);
+  const zoomControls = $('zoom-controls');
+  const optimizeButton = $('optimize');
+  const exampleButtons = document.querySelectorAll('[data-example]');
   const touchHint = matchMedia('(pointer: coarse)');
   const ctx = canvas.getContext('2d');
   const palette = ['#dbe5bf', '#ead7a7', '#cbded5', '#edcbb9', '#ddd5e8', '#eedabe'];
   const fromPoints = ([x, y], [u, v]) => fromStart(x, y, Math.atan2(v - y, u - x));
+  function namedFences(coordinates, pairs) {
+    return pairs.map(pair => {
+      const names = [...pair];
+      const [start, end] = names.map(name => {
+        const [x, y] = coordinates[name];
+        return [x, -y];
+      });
+      return { ...fromPoints(start, end), names };
+    });
+  }
   const square = [
     [[-1, -.5], [0, -.5]], [[0, -.5], [0, .5]], [[0, .5], [-1, .5]], [[-1, .5], [-1, -.5]],
   ].map(pair => fromPoints(...pair));
   const right = [
     [[0, -.5], [1, -.5]], [[1, -.5], [1, .5]], [[1, .5], [0, .5]],
   ].map(pair => fromPoints(...pair));
-  const slant = Math.PI / 6;
-  const rx = Math.cos(slant), ry = Math.sin(slant);
-
   function optimalSix() {
     // Numerical root of the two equations in Section 6.8, followed by the attainment construction.
     const area = 1.47585295982967;
@@ -37,15 +52,90 @@
       A: [(B[0] + E[0]) / 2 - height * dy / chord, (B[1] + E[1]) / 2 + height * dx / chord],
       B, C: [a * c, -a * s], D: [1 - b * c, -b * s], E, P: [0, 0], Q: [1, 0],
     };
-    return ['AB', 'BC', 'CD', 'DE', 'EA', 'PQ'].map(pair => {
-      const names = [...pair];
-      const [start, end] = names.map(name => {
-        const [x, y] = coordinates[name];
-        return [x, -y];
-      });
-      return { ...fromPoints(start, end), names };
-    });
+    return namedFences(coordinates, ['AB', 'BC', 'CD', 'DE', 'EA', 'PQ']);
   }
+
+  // Coordinates from the center of the certified parameter box in outputs/n8/certify_local_maximum.py.
+  const eightFenceCandidate = namedFences({
+    A: [-.6809866268647816, 1.1915771141260645], B: [-1.4091716214173151, .5061964799463945],
+    C: [-.574205442189153, -.044104782586342796], D: [.42285765037946593, .03247974220490662],
+    E: [1.2988461212633657, .5148117843485805], F: [.564669051704551, 1.193769832046692],
+    G: [-.38119000392767866, .8691921882101108], H: [0, 1], I: [0, .4592812626894154], J: [0, 0],
+  }, ['AB', 'BC', 'CD', 'DE', 'EF', 'FG', 'AI', 'HJ']);
+
+  function fourFieldsThreeReflex() {
+    // The unit-fence construction in the manuscript's four-field figure.
+    const h = Math.sqrt(3) / 4;
+    const p = (5 - Math.sqrt(13)) / 4;
+    return namedFences({
+      A: [0, 0], B: [5 / 4, -h], C: [1, 2 * h],
+      U: [1, 0], V: [3 / 4, h], W: [1 / 2, 0],
+      P: [p, 0], Q: [5 / 4 - p / 2, -h + 2 * h * p], R: [1 - p / 2, 2 * h * (1 - p)],
+    }, ['AU', 'BV', 'CW', 'BP', 'CQ', 'AR']);
+  }
+
+  // Numerical unit-fence reconstructions of the handwritten case diagrams.
+  // Each pair names a whole fence, including any portions split by a T-junction.
+  const proofExamples = {
+    fourOne: namedFences({
+      A: [0, 0], B: [.877692335774191, .479224544157794], C: [1.755384671548381, 0],
+      P: [.047785404513780, .026091077433544], U: [.960900794984459, .433792296079724],
+      Q: [.548997810136991, .249879780050673], T: [1.523800858133379, .026812486130315],
+      R: [.988801282049637, .149238147324987], S: [.762020393398795, .115010481680367],
+    }, ['AB', 'BC', 'PU', 'QT', 'AR', 'SC']),
+    fourThree: fourFieldsThreeReflex(),
+    threeOne: readLayout(`{
+      "format": "fence-lab-v1",
+      "vertices": {
+        "A": [0.09313785659820711,0.04378871688994068],
+        "B": [0.917628930584057,0.6096636756199236],
+        "S": [1.655814955586432,0.1716855007400137],
+        "C": [1.7776471776546257,0.09940039582644178],
+        "P": [0.782300478118064,0.19575882940547032],
+        "Q": [1.0696768452057255,0.2591293858997939],
+        "R": [1.64255852524497,0.11247818163334712],
+        "D": [0.6737964669464125,0.3604702669932273]
+      },
+      "fences": [
+        ["A","B"],
+        ["B","S","C"],
+        ["A","P","Q"],
+        ["P","R","C"],
+        ["D","Q","R"],
+        ["D","S"]
+      ],
+      "poses": [
+        [0.505383393591132,0.32672619625493216,0.6014940782737642],
+        [1.347638054119311,0.35453203572316344,-0.5354908952827279],
+        [0.5814073509020148,0.15145905139488683,0.21704066989679943],
+        [1.2799738278863069,0.14757961261590175,-0.09650817391215556],
+        [1.1581774960956912,0.2364742243132872,-0.25060704322977306],
+        [1.1648057112664534,0.26607788386663855,-0.18992451337520794]
+      ]
+    }`).fences,
+    threeTwo: namedFences({
+      A: [.018752614219779, -.008673202837489], P: [.937895579690874, .385250912982865],
+      B: [1.356672029930995, .645771303837978], Q: [.507568479324458, .117544874787814],
+      R: [1.017410736985428, .043114380946573], S: [1.497079694074472, -.026911194257245],
+      T: [.626500978993598, .022842907273104], C: [1.560996527587397, -.333131908771654],
+    }, ['AP', 'BQ', 'AR', 'QS', 'TC', 'BC']),
+    threeHull: namedFences({
+      A: [.045714839441236, .006022760319619], P: [.795442972013462, .667768729122744],
+      B: [.978837487249700, 1.100605037164466], R: [.588707750292647, .179845139937461],
+      S: [1.406637418474307, .196731584271739], C: [1.961204029105193, .041750243933739],
+      Q: [1.182844950390928, .669569600580402], D: [.998106066527285, .310901343649649],
+    }, ['AP', 'BR', 'BS', 'CQ', 'AD', 'CD']),
+    blueOne: namedFences({
+      A: [.005020883775775, -.007713206429868], B: [.936164224026709, .356940163096322],
+      C: [1.722842913075377, .974302811947857], D: [.736317896984142, 1.137913302523182],
+      S: [.469471166937737, .174174321956586], T: [.634299757055773, .769466373618049],
+    }, ['AB', 'BC', 'CD', 'DS', 'AT']),
+    blueTwo: namedFences({
+      A: [-.098482265453074, .065978984937975], B: [.099419525913031, -.914242868000821],
+      C: [1.098754118526905, -.877768603012890], D: [.831040087836332, .085729813060056],
+      S: [.634277400074040, -.894721330396138], T: [.708577417983369, -.524490885056649],
+    }, ['AB', 'BC', 'CD', 'DS', 'AT']),
+  };
 
   const examples = {
     triangle: [
@@ -55,19 +145,53 @@
     square,
     optimum: optimalSix(),
     double: [...square, ...right],
-    draft: [...square, ...right.map(({ x, y, a }, i) => ({
-      x: x + [.05, .09, .055][i], y: y + [-.055, .017, .055][i], a: a + [-.048, .09, .05][i],
-    }))],
-    tee: [
-      fromStart(-1, -.25, 0), fromStart(0, -.25, 0),
-      fromStart(-1 + rx, -.25 + ry, 0), fromStart(rx, -.25 + ry, 0),
-      fromStart(-1, -.25, slant), fromStart(1, -.25, slant), fromStart(-.25, -.25, slant),
-    ],
+    candidate: eightFenceCandidate,
+    ...proofExamples,
   };
 
-  let fences = examples.draft;
+  const exampleNotes = {
+    triangle: 'The unit equilateral triangle attains the three-fence maximum.',
+    square: 'The unit square attains the four-fence maximum.',
+    optimum: 'The chord divides the pentagon into fields of area 1 and about 0.475853. The arrangement attains the six-fence maximum.',
+    double: 'Two unit squares share a fence and attain the seven-fence maximum.',
+    candidate: 'This construction gives a lower bound and is the proposed eight-fence maximum. The optimum remains open.',
+  };
+
+  const provenMaxima = { 3: '≈ 0.43301', 4: '1', 5: '1', 6: '≈ 1.47585', 7: '2' };
+  // Friedman’s table gives approximate decimals except at n = 12.
+  const proposedMaxima = {
+    8: '2.10306', 9: '2.63630', 10: '3.04687', 11: '3.53721', 12: '4',
+    13: '4.16199', 14: '4.74494', 15: '5.06345', 16: '5.53706', 17: '6.01086',
+    18: '6.24791', 19: '6.87498', 20: '7.14732', 21: '7.72489', 22: '8.07384',
+    23: '8.53463', 24: '9.02394', 25: '9.30077', 26: '9.89324', 27: '10.16136',
+    28: '10.73270', 29: '11.08218', 30: '11.53492', 31: '12.03575', 32: '12.43064',
+    33: '13.01887', 34: '13.28913', 35: '13.90296', 36: '14.18217', 37: '14.76529',
+    38: '15.08152', 39: '15.53725', 40: '16.04172', 41: '16.44841', 42: '17.02275',
+    43: '17.34095', 44: '17.91952', 45: '18.17998', 46: '18.82057', 47: '19.15056',
+    48: '19.75072', 49: '20.07383', 50: '20.55829',
+  };
+  const currentExample = () => Object.keys(examples).find(key => examples[key] === fences);
+  const storageKey = 'fence-lab-board-v1';
+  function restoreBoard() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey));
+      if (saved) {
+        const restored = readLayout(saved.code);
+        const example = Object.hasOwn(examples, saved.example) && examples[saved.example];
+        if (example && exportLayout(example, analyse(example), restored.description) === saved.code) {
+          restored.fences = example;
+        }
+        return restored;
+      }
+    } catch {
+      // The board still works when browser storage is unavailable or contains an old value.
+    }
+    return { fences: examples.optimum, description: '' };
+  }
+
+  let { fences, description: layoutDescription } = restoreBoard();
   let report = analyse(fences);
-  let tool = 'move';
+  let tool = fences.length ? 'move' : 'draw';
   let selected = -1;
   let focusField = -1;
   let gesture = null;
@@ -75,17 +199,18 @@
   let history = [];
   let future = [];
   let solving = false;
+  let rollingLayout = false;
   let width = 0, height = 0, pixelRatio = 1;
   let camera = { x: 0, y: 0, scale: 160 };
   let fitted = true;
   const labelPoints = new WeakMap();
   const fieldButtons = [];
   const statCells = document.querySelectorAll('[data-stat]');
-  const format = area => area > 0 && area < .00005 ? area.toExponential(2) : area.toFixed(4);
   const fieldColor = i => palette[i % palette.length];
-  const fenceAt = p => [...fences].reduce((hit, fence, i) => {
+  const fenceAt = p => fences.reduce((hit, fence, i) => {
     const { t, d } = project(p, endpoints(fence));
-    return t >= -.06 && t <= 1.06 && Math.abs(d) <= hit.d ? { i, d: Math.abs(d) } : hit;
+    const separation = Math.hypot(d, Math.max(-t, 0, t - 1));
+    return separation <= hit.d ? { i, d: separation } : hit;
   }, { i: -1, d: 13 / camera.scale }).i;
   const toScreen = p => ({
     x: width / 2 + (p.x - camera.x) * camera.scale,
@@ -96,7 +221,12 @@
     y: camera.y + (p.y - height / 2) / camera.scale,
   });
 
+  function syncZoomScale() {
+    zoomScale.value = String(Number(camera.scale.toPrecision(4)));
+  }
+
   function fit() {
+    if (!width || !height) return;
     const points = fences.flatMap(endpoints);
     if (!points.length) {
       camera = { x: 0, y: 0, scale: Math.min(160, width / 4) };
@@ -104,12 +234,16 @@
       const xs = points.map(p => p.x), ys = points.map(p => p.y);
       const left = Math.min(...xs), right = Math.max(...xs);
       const top = Math.min(...ys), bottom = Math.max(...ys);
+      const halfWidth = right / 2 - left / 2;
+      const halfHeight = bottom / 2 - top / 2;
       camera = {
-        x: (left + right) / 2, y: (top + bottom) / 2,
-        scale: Math.min(190, width / (right - left + .82), height / (bottom - top + .93)),
+        x: left / 2 + right / 2, y: top / 2 + bottom / 2,
+        scale: Math.min(190, (width / 2) / (halfWidth + .41), (height / 2) / (halfHeight + .465)),
       };
     }
+    zoomScale.min = String(Math.min(defaultMinScale, camera.scale / 4));
     fitted = true;
+    syncZoomScale();
     paint();
   }
 
@@ -118,10 +252,11 @@
   }
 
   function setViewAt(scale, anchor, screen) {
-    camera.scale = Math.max(10, Math.min(550, scale));
+    camera.scale = Math.max(Number(zoomScale.min), Math.min(Number(zoomScale.max), scale));
     camera.x = anchor.x - (screen.x - width / 2) / camera.scale;
     camera.y = anchor.y - (screen.y - height / 2) / camera.scale;
     fitted = false;
+    syncZoomScale();
     paint();
   }
 
@@ -147,20 +282,28 @@
   }
 
   function grid() {
-    const start = toWorld({ x: 0, y: 0 }), end = toWorld({ x: width, y: height });
-    const step = camera.scale >= 62 ? .2 : camera.scale >= 21 ? .5
-      : Math.max(2, 2 ** Math.ceil(Math.log2(20 / camera.scale)));
+    const { scale, x, y } = camera;
+    const step = scale >= 62 ? .2 : scale >= 21 ? .5 : Math.max(2, 2 ** Math.ceil(Math.log2(20 / scale)));
+    function drawLines(delta, color) {
+      const spacing = delta * scale;
+      if (!(spacing > 0 && Number.isFinite(spacing))) return;
+      // Advance in screen pixels so a large world coordinate cannot stall the loop.
+      const firstLine = (center, span) => {
+        const offset = (span / 2 - (center % delta) * scale) % spacing;
+        return offset < 0 ? offset + spacing : offset;
+      };
+      for (let line = firstLine(x, width); line <= width; line += spacing) {
+        const pixel = Math.floor(line) + .5;
+        segment({ x: pixel, y: 0 }, { x: pixel, y: height }, color, 1);
+      }
+      for (let line = firstLine(y, height); line <= height; line += spacing) {
+        const pixel = Math.floor(line) + .5;
+        segment({ x: 0, y: pixel }, { x: width, y: pixel }, color, 1);
+      }
+    }
     ctx.lineCap = 'butt';
-    for (let i = Math.ceil(start.x / step); i <= Math.floor(end.x / step); i++) {
-      const x = Math.floor(toScreen({ x: i * step, y: 0 }).x) + .5;
-      const major = Math.abs(i * step - Math.round(i * step)) < 1e-8;
-      segment({ x, y: 0 }, { x, y: height }, major ? '#dedfd1' : '#eeeee4', 1);
-    }
-    for (let i = Math.ceil(start.y / step); i <= Math.floor(end.y / step); i++) {
-      const y = Math.floor(toScreen({ x: 0, y: i * step }).y) + .5;
-      const major = Math.abs(i * step - Math.round(i * step)) < 1e-8;
-      segment({ x: 0, y }, { x: width, y }, major ? '#dedfd1' : '#eeeee4', 1);
-    }
+    if (step < 1) drawLines(step, '#eeeee4');
+    drawLines(Math.max(1, step), '#dedfd1');
   }
 
   function trace(path) {
@@ -240,42 +383,84 @@
         button.className = 'board-field-label';
         button.textContent = `Field ${i + 1}`;
         button.dataset.field = i;
-        button.addEventListener('click', () => setFieldFocus(i));
-        $('field-overlay').append(button);
+        button.addEventListener('click', event => {
+          // The board gesture handles pointer taps. Keep keyboard activation here.
+          if (event.detail === 0) setFieldFocus(i);
+        });
+        fieldOverlay.append(button);
         fieldButtons.push(button);
       }
       fieldButtons[i].setAttribute('aria-pressed', String(i === focusField));
     }
   }
 
-  function paintFieldLabels() {
+  function spreadFieldLabels(anchors, top, bottom, rowStep) {
     const positions = [];
+    const halfWidth = Math.max(...anchors.map(anchor => anchor.halfWidth));
+    const columnStep = 2 * halfWidth + 4;
+    const columns = 1 + Math.floor((width - 2 * (halfWidth + 4)) / columnStep);
+    const rows = 1 + Math.floor((bottom - top) / rowStep);
+    const slots = [];
+    for (let row = 0; row < rows; row++) {
+      for (let column = 0; column < columns; column++) {
+        slots.push({
+          x: width / 2 + (column - (columns - 1) / 2) * columnStep,
+          y: (top + bottom) / 2 + (row - (rows - 1) / 2) * rowStep,
+        });
+      }
+    }
+    // Keep the selected field visible if there are more fields than the board can fit.
+    const order = slots.length < anchors.length && focusField >= 0
+      ? [...anchors.filter(anchor => anchor.i === focusField), ...anchors.filter(anchor => anchor.i !== focusField)]
+      : anchors;
+    for (const anchor of order) {
+      if (!slots.length) break;
+      let closest = 0;
+      for (let i = 1; i < slots.length; i++) {
+        if (distance(anchor, slots[i]) < distance(anchor, slots[closest])) closest = i;
+      }
+      positions[anchor.i] = slots.splice(closest, 1)[0];
+    }
+    return positions;
+  }
+
+  function paintFieldLabels() {
+    let positions = [];
+    const top = 59, bottom = height - 64, rowStep = 28;
     const clamp = (value, lower, upper) => Math.max(lower, Math.min(upper, value));
     const offsets = [[0, 0], [0, -32], [0, 32], [65, 0], [-65, 0],
       [65, -32], [-65, -32], [65, 32], [-65, 32], [0, -64], [0, 64]];
     const anchors = report.fields.map((field, i) => {
       const { center, clearance } = labelPoint(field);
-      return { i, clearance, ...toScreen(center) };
-    }).sort((a, b) => b.clearance - a.clearance);
+      const halfWidth = 27 + 3 * (String(i + 1).length - 1);
+      return { i, clearance, halfWidth, ...toScreen(center) };
+    }).filter(anchor => anchor.x >= 0 && anchor.x <= width && anchor.y >= 0 && anchor.y <= height)
+      .sort((a, b) => b.clearance - a.clearance);
 
     for (const anchor of anchors) {
-      const { i } = anchor;
-      const button = fieldButtons[i];
-      const visible = anchor.x >= 0 && anchor.x <= width && anchor.y >= 0 && anchor.y <= height;
-      button.hidden = !visible;
-      if (!visible) continue;
-      const halfWidth = 29 + 4 * (String(i + 1).length - 1);
+      const { i, halfWidth } = anchor;
       const candidates = offsets.map(([dx, dy]) => ({
         x: clamp(anchor.x + dx, halfWidth + 4, width - halfWidth - 4),
-        y: clamp(anchor.y + dy, 44, height - 49),
+        y: clamp(anchor.y + dy, top, bottom),
         halfWidth,
       }));
       // Use a short leader when there is too little room inside the field or another label is close.
       if (anchor.clearance * camera.scale < 10) candidates.push(candidates.shift());
       const position = candidates.find(candidate => positions.every(other =>
         Math.abs(other.x - candidate.x) >= other.halfWidth + halfWidth + 4
-        || Math.abs(other.y - candidate.y) >= 29)) ?? candidates[0];
+        || Math.abs(other.y - candidate.y) >= rowStep));
+      if (!position) {
+        positions = spreadFieldLabels(anchors, top, bottom, rowStep);
+        break;
+      }
       positions[i] = position;
+    }
+    fieldButtons.forEach((button, i) => { button.hidden = !positions[i]; });
+    for (const anchor of anchors) {
+      const { i, halfWidth } = anchor;
+      const position = positions[i];
+      if (!position) continue;
+      const button = fieldButtons[i];
       button.style.left = `${position.x}px`;
       button.style.top = `${position.y}px`;
       button.style.width = `${2 * halfWidth}px`;
@@ -287,7 +472,7 @@
     const popup = $('board-field-area');
     const position = positions[focusField];
     if (position) {
-      const area = `${format(report.fields[focusField].area)} units²`;
+      const area = `${report.fields[focusField].area.toFixed(4)} units²`;
       if (popup.textContent !== area) popup.textContent = area;
       popup.style.left = `${clamp(position.x, 72, width - 72)}px`;
       popup.style.top = `${position.y + (position.y < height - 74 ? 28 : -28)}px`;
@@ -297,6 +482,7 @@
 
   function paint() {
     if (!width || !height) return;
+    const scaleRoom = width - zoomControls.offsetWidth - 40;
     ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     ctx.clearRect(0, 0, width, height);
     grid();
@@ -324,7 +510,8 @@
         else dot(point, 3.8, '#fbf8eb', '#3b5542');
       }
     });
-    paintFieldLabels();
+    fieldOverlay.hidden = !showFieldNumbers.checked;
+    if (!fieldOverlay.hidden) paintFieldLabels();
     if (gesture?.kind === 'draw') {
       const [a, b] = endpoints(gesture.preview).map(toScreen);
       segment(a, b, '#7c9974', 6);
@@ -332,8 +519,8 @@
       dot(b, 4, '#f6f5ee', '#7c9974');
     }
     $('scale-line').style.width = `${camera.scale}px`;
-    // Keep the scale key out of the way when one unit is wider than the viewport.
-    $('scale-line').parentElement.hidden = camera.scale > width - 155;
+    // Leave room for the zoom controls when a unit takes up most of the board.
+    $('scale-line').parentElement.hidden = camera.scale > scaleRoom;
   }
 
   function say(message = '', error = false) {
@@ -343,14 +530,31 @@
     output.hidden = !message;
   }
 
+  function refreshLayoutNote() {
+    const note = layoutDescription || exampleNotes[currentExample()] || '';
+    $('example-note').textContent = note;
+    $('example-note').hidden = !note;
+  }
+
   function refresh() {
-    const state = report.valid ? 'valid' : fences.length === 0 ? 'empty' : 'draft';
+    const n = fences.length;
+    const state = report.valid ? 'valid' : n === 0 ? 'empty' : 'draft';
     $('layout-state').dataset.state = state;
     $('state-label').textContent = {
-      valid: 'Valid layout', empty: 'Empty board', draft: 'Draft layout',
+      valid: `Valid layout: n=${n}`, empty: 'Empty board', draft: `Draft layout: n=${n}`,
     }[state];
-    $('empty-board').hidden = fences.length > 0 || gesture?.kind === 'draw';
-    $('total').textContent = report.conflicts.length ? '—' : format(report.total);
+    $('empty-board').hidden = n > 0 || gesture?.kind === 'draw';
+    refreshLayoutNote();
+    const proven = provenMaxima[n];
+    const proposed = proposedMaxima[n];
+    const benchmark = proven ?? (proposed && (n === 12 ? proposed : `≈ ${proposed}`));
+    const decimals = benchmark?.includes('.') ? 5 : 4;
+    $('total-area').hidden = !report.valid;
+    $('total').textContent = report.valid ? report.total.toFixed(decimals) : '';
+    $('comparison-count').textContent = n;
+    $('benchmark-label').textContent = proven ? 'Proven maximum' : 'Proposed maximum';
+    $('benchmark-value').textContent = benchmark ? `${benchmark} units²` : '—';
+    $('benchmark-source').hidden = !proposed;
     for (const cell of statCells) cell.textContent = report.counts[cell.dataset.stat] ?? '—';
     const open = report.unsupported.length;
     const crossing = report.conflicts.some(item => item.type === 'crossing');
@@ -385,7 +589,7 @@
       label.append(swatch, `Field ${i + 1}`);
       const value = document.createElement('strong');
       if (over) value.className = 'over';
-      value.textContent = `${format(field.area)} units²`;
+      value.textContent = `${field.area.toFixed(4)} units²`;
       button.append(label, value);
       button.addEventListener('click', () => setFieldFocus(i));
       list.append(button);
@@ -394,6 +598,11 @@
     $('redo').disabled = !future.length || solving;
     $('remove').disabled = selected < 0 || solving;
     $('close').disabled = fences.length < 3 || solving;
+    optimizeButton.disabled = !report.valid || solving;
+    $('blank').disabled = solving;
+    $('show-layout').disabled = solving;
+    $('show-random').disabled = solving && !rollingLayout;
+    exampleButtons.forEach(button => { button.disabled = solving; });
     syncFieldLabels();
     paint();
   }
@@ -405,56 +614,83 @@
     refresh();
   }
 
-  function record(previous) {
-    history.push(previous);
+  function record(previous, refit = false) {
+    history.push({ fences: previous, fit: refit, description: layoutDescription });
     if (history.length > 100) history.shift();
     future = [];
     say();
   }
 
-  function commit(next) {
-    record(fences);
+  function commit(next, refit = false, description = layoutDescription) {
+    record(fences, refit);
+    layoutDescription = description;
     update(next);
+    if (refit) fit();
+    saveBoard();
+  }
+
+  function saveBoard() {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({
+        code: exportLayout(fences, report, layoutDescription), example: currentExample(),
+      }));
+    } catch {
+      // Layout code is still available when the browser blocks local storage.
+    }
   }
 
   function undo() {
     if (!history.length || gesture || solving) return;
-    future.push(fences);
+    const previous = history.pop();
+    future.push({ fences, fit: previous.fit, description: layoutDescription });
     selected = -1;
     say();
-    update(history.pop());
+    if (previous.fit) {
+      layoutDescription = previous.description;
+      choose(previous.fences.length ? 'move' : 'draw');
+    }
+    update(previous.fences);
+    if (previous.fit) fit();
+    saveBoard();
   }
 
   function redo() {
     if (!future.length || gesture || solving) return;
-    history.push(fences);
+    const next = future.pop();
+    history.push({ fences, fit: next.fit, description: layoutDescription });
     selected = -1;
     say();
-    update(future.pop());
+    if (next.fit) {
+      layoutDescription = next.description;
+      choose(next.fences.length ? 'move' : 'draw');
+    }
+    update(next.fences);
+    if (next.fit) fit();
+    saveBoard();
   }
 
-  function remove() {
-    if (selected < 0 || gesture || solving) return;
-    const next = fences.filter((_, i) => i !== selected);
+  function removeFence(index = selected) {
+    if (!fences[index] || gesture || solving) return;
     selected = -1;
-    commit(next);
+    commit(fences.filter((_, i) => i !== index));
   }
 
   function choose(next) {
     tool = next;
+    fieldOverlay.inert = tool === 'remove';
     document.querySelectorAll('[data-tool]').forEach(button =>
       button.setAttribute('aria-pressed', String(button.dataset.tool === tool)));
     const hints = touchHint.matches ? {
       move: 'Drag the background to pan. Pinch with two fingers to zoom.',
       draw: 'Drag in any direction to place a unit fence.',
-      pan: 'Drag the grid to pan. Pinch with two fingers to zoom.',
+      remove: 'Tap a fence to remove it.',
     } : {
-      move: 'Drag a fence to move it, or drag the background to pan. Scroll to zoom.',
+      move: 'Drag a fence to move it or the background to pan. Right-click a fence to remove it. Scroll to zoom.',
       draw: 'Drag in any direction to place a unit fence. Scroll to zoom.',
-      pan: 'Drag the grid to move your view. Scroll to zoom.',
+      remove: 'Click a fence to remove it.',
     };
     $('tool-hint').textContent = hints[tool];
-    canvas.style.cursor = { move: 'default', draw: 'crosshair', pan: 'grab' }[tool];
+    canvas.style.cursor = tool === 'move' ? 'default' : 'crosshair';
   }
 
   function local(event) {
@@ -483,12 +719,23 @@
     if (previous?.changed && ['move', 'rotate'].includes(previous.kind)) update(previous.prior);
   }
 
+  board.addEventListener('contextmenu', event => {
+    if (event.button !== 2 || event.pointerType === 'touch') return;
+    if (event.target !== canvas && !event.target.closest('.board-field-label')) return;
+    event.preventDefault();
+    if (solving || gesture) return;
+    const index = fenceAt(toWorld(local(event)));
+    if (index < 0) return;
+    canvas.focus({ preventScroll: true });
+    removeFence(index);
+  });
+
   board.addEventListener('pointerdown', event => {
     if (solving || ![0, 1].includes(event.button)) return;
+    const fieldLabel = event.target.closest('.board-field-label');
+    if (event.target !== canvas && !fieldLabel) return;
     const screen = local(event);
-    const onCanvas = event.target === canvas;
-    if (event.pointerType === 'touch' && tool !== 'draw' &&
-        (onCanvas || event.target.closest('.board-field-label'))) {
+    if (event.pointerType === 'touch' && tool !== 'draw') {
       touches.set(event.pointerId, screen);
       if (touches.size >= 2) {
         event.preventDefault();
@@ -501,16 +748,20 @@
         return;
       }
     }
-    if (gesture || !onCanvas) return;
+    if (gesture) return;
     event.preventDefault();
-    canvas.focus({ preventScroll: true });
+    (fieldLabel || canvas).focus({ preventScroll: true });
     const p = toWorld(screen);
-    if (tool === 'pan' || event.button === 1) {
+    if (event.button === 1 || (fieldLabel && tool === 'move')) {
       gesture = { kind: 'pan', screen, camera: { ...camera } };
       canvas.style.cursor = 'grabbing';
     } else if (tool === 'draw') {
       gesture = { kind: 'draw', start: p, screen, preview: fromStart(p.x, p.y, 0), prior: fences };
       $('empty-board').hidden = true;
+    } else if (tool === 'remove') {
+      const index = fenceAt(p);
+      if (index < 0) return;
+      gesture = { kind: 'remove', screen, index };
     } else {
       const handles = selected >= 0 ? endpoints(fences[selected]) : [];
       const handle = handles.findIndex(end => distance(end, p) < 13 / camera.scale);
@@ -536,12 +787,13 @@
     }
     if (gesture) {
       gesture.pointer = event.pointerId;
+      if (fieldLabel && event.button === 0) gesture.field = Number(fieldLabel.dataset.field);
       canvas.setPointerCapture(event.pointerId);
     }
     refresh();
   });
 
-  board.addEventListener('pointermove', event => {
+  function moveGesture(event) {
     if (!gesture && !touches.has(event.pointerId)) return;
     const screen = local(event);
     if (touches.has(event.pointerId)) {
@@ -553,9 +805,10 @@
       }
     }
     if (!gesture || gesture.pointer !== event.pointerId) return;
-    const p = toWorld(screen);
     if (!gesture.changed && distance(screen, gesture.screen) < 3) return;
     gesture.changed = true;
+    if (gesture.kind === 'remove') return;
+    const p = toWorld(screen);
     if (gesture.kind === 'pan') {
       camera.x = gesture.camera.x - (screen.x - gesture.screen.x) / camera.scale;
       camera.y = gesture.camera.y - (screen.y - gesture.screen.y) / camera.scale;
@@ -580,7 +833,8 @@
       say();
       update(next);
     }
-  });
+  }
+  board.addEventListener('pointermove', moveGesture);
 
   function finish(event, cancelled) {
     const touchEnded = touches.delete(event.pointerId);
@@ -597,9 +851,18 @@
       return;
     }
     if (!gesture || gesture.pointer !== event.pointerId) return;
+    if (!cancelled) moveGesture(event);
     const action = gesture;
     gesture = null;
     choose(tool);
+    if (action.field !== undefined && !action.changed && !cancelled) {
+      setFieldFocus(action.field);
+      return;
+    }
+    if (action.kind === 'remove' && !action.changed && !cancelled) {
+      removeFence(action.index);
+      return;
+    }
     if (action.kind === 'draw' && action.changed && !cancelled) {
       selected = fences.length;
       commit([...fences, action.preview]);
@@ -607,7 +870,10 @@
       selected = -1;
     } else if (action.changed && ['rotate', 'move'].includes(action.kind)) {
       if (cancelled) update(action.prior);
-      else record(action.prior);
+      else {
+        record(action.prior);
+        saveBoard();
+      }
     }
     refresh();
   }
@@ -634,27 +900,23 @@
       return;
     }
     if (event.target !== canvas) return;
-    if (['v', 'd', 'h'].includes(key)) choose({ v: 'move', d: 'draw', h: 'pan' }[key]);
+    if (key === 'v' || key === 'd') choose(key === 'v' ? 'move' : 'draw');
     if (key === 'escape') {
       selected = -1;
       refresh();
     }
-    if (key === 'tab' && fences.length) {
-      const index = selected < 0 && event.shiftKey ? fences.length - 1 : selected + (event.shiftKey ? -1 : 1);
-      if (index < 0 || index >= fences.length) {
-        selected = -1;
-        refresh();
-      } else {
-        event.preventDefault();
-        selected = index;
-        choose('move');
-        refresh();
-      }
+    if ((key === 'pageup' || key === 'pagedown') && fences.length) {
+      event.preventDefault();
+      const offset = key === 'pagedown' ? 1 : -1;
+      const start = selected < 0 && offset < 0 ? 0 : selected;
+      selected = (start + offset + fences.length) % fences.length;
+      choose('move');
+      refresh();
     }
     if (selected < 0) return;
     if (key === 'delete' || key === 'backspace') {
       event.preventDefault();
-      remove();
+      removeFence();
     }
     if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', '[', ']'].includes(key)) {
       event.preventDefault();
@@ -671,32 +933,100 @@
     }
   });
 
-  function loadExample(next) {
+  function loadBoard(next, description = '') {
     if (solving || gesture) return;
     selected = -1;
     choose(next.length ? 'move' : 'draw');
-    commit(next);
-    fit();
+    commit(next, true, description);
   }
 
   document.querySelectorAll('[data-tool]').forEach(button => button.addEventListener('click', () => choose(button.dataset.tool)));
-  document.querySelectorAll('[data-example]').forEach(button => button.addEventListener('click', () => {
-    loadExample(examples[button.dataset.example]);
+  exampleButtons.forEach(button => button.addEventListener('click', () => {
+    loadBoard(examples[button.dataset.example]);
     $('examples').open = false;
     $('examples').querySelector('summary').focus();
   }));
   document.addEventListener('pointerdown', event => {
     if (!$('examples').contains(event.target)) $('examples').open = false;
   });
-  $('blank').addEventListener('click', () => loadExample([]));
+  $('blank').addEventListener('click', () => loadBoard([]));
   $('undo').addEventListener('click', undo);
   $('redo').addEventListener('click', redo);
-  $('remove').addEventListener('click', remove);
+  $('remove').addEventListener('click', () => removeFence());
+  function applyZoomScale() {
+    const scale = zoomScale.valueAsNumber;
+    if (Number.isFinite(scale)) zoom(scale / camera.scale);
+    else syncZoomScale();
+  }
+  zoomScale.addEventListener('change', applyZoomScale);
+  zoomScale.addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    applyZoomScale();
+  });
   $('zoom-in').addEventListener('click', () => zoom(1.25));
   $('zoom-out').addEventListener('click', () => zoom(.8));
   $('fit').addEventListener('click', fit);
+  showFieldNumbers.addEventListener('change', paint);
   $('show-rules').addEventListener('click', () => $('rules').showModal());
   $('hide-rules').addEventListener('click', () => $('rules').close());
+
+  const randomButton = $('show-random');
+  const randomCount = $('random-count');
+  const randomUp = $('random-count-up');
+  const randomDown = $('random-count-down');
+  function refreshRandomArrows() {
+    const count = randomCount.valueAsNumber;
+    randomUp.disabled = count >= Number(randomCount.max);
+    randomDown.disabled = count <= Number(randomCount.min);
+  }
+  randomCount.addEventListener('input', refreshRandomArrows);
+  for (const button of [randomUp, randomDown]) {
+    button.addEventListener('click', () => {
+      if (!Number.isFinite(randomCount.valueAsNumber)) randomCount.value = randomCount.min;
+      else if (button === randomUp) randomCount.stepUp();
+      else randomCount.stepDown();
+      refreshRandomArrows();
+    });
+  }
+  refreshRandomArrows();
+  let pendingCount = null;
+  $('random-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (gesture || (solving && !rollingLayout) || !randomCount.reportValidity()) return;
+    // Keep the latest click during a roll so rapid clicks do not build a backlog.
+    pendingCount = randomCount.valueAsNumber;
+    if (rollingLayout) return;
+    rollingLayout = true;
+    randomButton.setAttribute('aria-busy', 'true');
+    try {
+      while (pendingCount !== null) {
+        const count = pendingCount;
+        pendingCount = null;
+        solving = true;
+        refresh();
+        const next = await randomLayout(count);
+        solving = false;
+        if (next) {
+          loadBoard(next);
+        } else {
+          refresh();
+          say('Could not generate a valid layout. Try again.', true);
+        }
+      }
+    } catch (error) {
+      console.error(error);
+      say('Could not generate a valid layout. Try again.', true);
+    } finally {
+      pendingCount = null;
+      rollingLayout = false;
+      randomButton.removeAttribute('aria-busy');
+      if (solving) {
+        solving = false;
+        refresh();
+      }
+    }
+  });
 
   function layoutMode(mode) {
     const exporting = mode === 'export';
@@ -706,20 +1036,29 @@
     $('import-panel').hidden = exporting;
     $('layout-message').textContent = '';
     if (exporting) {
-      $('export-value').value = exportLayout(fences, report);
-      $('export-ready').hidden = !report.valid;
-      $('export-empty').hidden = report.valid;
+      $('layout-description').value = layoutDescription;
+      $('export-value').value = exportLayout(fences, report, layoutDescription);
+      $('code-guide').textContent = report.valid
+        ? 'Vertices use [x, y], with y increasing upward. Each physical fence lists its vertices in order, including T-junctions along its length.'
+        : 'This draft code saves fence midpoints and angles for later editing. A valid layout also lists its vertices and junctions.';
     }
   }
 
   $('show-layout').addEventListener('click', () => {
     if (gesture || solving) return;
-    layoutMode(report.valid ? 'export' : 'import');
+    layoutMode(fences.length ? 'export' : 'import');
     $('layout-dialog').showModal();
   });
   $('hide-layout').addEventListener('click', () => $('layout-dialog').close());
   $('export-code').addEventListener('click', () => layoutMode('export'));
   $('import-code').addEventListener('click', () => layoutMode('import'));
+  $('layout-description').addEventListener('input', event => {
+    layoutDescription = event.target.value.trim();
+    $('export-value').value = exportLayout(fences, report, layoutDescription);
+    $('layout-message').textContent = '';
+    refreshLayoutNote();
+    saveBoard();
+  });
   $('copy-code').addEventListener('click', async () => {
     const message = $('layout-message');
     try {
@@ -728,52 +1067,101 @@
     } catch {
       $('export-value').focus();
       $('export-value').select();
-      message.textContent = 'Layout code selected. Press Ctrl+C or ⌘C to copy.';
+      message.textContent = touchHint.matches
+        ? 'Touch and hold the selected layout code, then choose Copy.'
+        : 'Layout code selected. Press Ctrl+C or ⌘C to copy.';
     }
   });
   $('load-code').addEventListener('click', () => {
     let imported;
     try {
-      imported = importLayout($('import-value').value);
+      imported = readLayout($('import-value').value);
     } catch (error) {
       $('layout-message').textContent = error.message;
       return;
     }
-    loadExample(imported);
+    loadBoard(imported.fences, imported.description);
     $('import-value').value = '';
     $('layout-dialog').close();
     say('Layout imported.');
   });
-  $('tolerance').addEventListener('input', event => {
-    $('tolerance-value').textContent = `${Number(event.target.value).toFixed(2)} units`;
-  });
-  $('close').addEventListener('click', () => {
+  function findClosure(draft) {
+    const gap = .18;
+    if (typeof Worker === 'undefined' || location.protocol === 'file:') return closeGaps(draft, gap);
+    return new Promise((resolve, reject) => {
+      let worker;
+      const fallBack = () => {
+        worker?.terminate();
+        resolve(closeGaps(draft, gap));
+      };
+      try {
+        worker = new Worker('geometry.js');
+        worker.onmessage = ({ data }) => {
+          worker.terminate();
+          if (data.error) reject(new Error(data.error));
+          else resolve(data.result);
+        };
+        worker.onerror = event => {
+          event.preventDefault();
+          fallBack();
+        };
+        worker.postMessage({ fences: draft, gap });
+      } catch {
+        fallBack();
+      }
+    });
+  }
+  $('close').addEventListener('click', async () => {
     if (solving || gesture) return;
     solving = true;
     refresh();
     say('Looking for nearby contacts…');
-    setTimeout(() => {
-      let result;
-      try {
-        result = closeGaps(fences, Number($('tolerance').value));
-      } finally {
-        solving = false;
-        refresh();
-      }
-      if (result.status === 'success') {
-        commit(result.fences);
-        say('Gaps closed. The layout satisfies all problem rules.');
-      } else if (result.status === 'closed') {
-        say('The layout already satisfies all problem rules.');
-      } else {
-        say({
-          distant: 'Some endpoints are too far from another fence. Move them closer or increase the gap tolerance.',
-          oversize: 'A nearby closure exceeded the field area limit. Adjust the layout and try again.',
-          noFit: 'No valid closure found nearby. Move any crossed or overlapping fences and bring intended contacts closer.',
-          tooFew: 'Place at least three fences before closing gaps.',
-        }[result.status], true);
-      }
-    }, 45);
+    let result;
+    try {
+      result = await findClosure(fences);
+    } catch (error) {
+      console.error(error);
+    } finally {
+      solving = false;
+    }
+    if (result?.status === 'success') {
+      commit(result.fences);
+      say('Gaps closed. The layout satisfies all problem rules.');
+      return;
+    }
+    refresh();
+    if (result?.status === 'closed') {
+      say('The layout already satisfies all problem rules.');
+    } else {
+      say({
+        distant: 'Some endpoints are too far from another fence. Move them closer and try again.',
+        oversize: 'A nearby closure exceeded the field area limit. Adjust the layout and try again.',
+        noFit: 'No valid closure found nearby. Move any crossed or overlapping fences and bring intended contacts closer.',
+        tooFew: 'Place at least three fences before closing gaps.',
+      }[result?.status] ?? 'The gaps could not be closed. Try again.', true);
+    }
+  });
+  optimizeButton.addEventListener('click', async () => {
+    if (solving || gesture || !report.valid) return;
+    solving = true;
+    refresh();
+    say('Looking for a nearby layout with more area…');
+    let result;
+    try {
+      result = await optimizeLayout(fences, report);
+    } catch (error) {
+      console.error(error);
+      say('The layout could not be optimized.', true);
+    } finally {
+      solving = false;
+    }
+    if (result?.status === 'success') {
+      commit(result.fences);
+      say(`Area increased by ${result.gain.toFixed(6)} units². Use Undo to compare.`);
+    } else {
+      refresh();
+      if (result) say('No nearby improvement found.');
+    }
   });
 
   new ResizeObserver(([entry]) => {

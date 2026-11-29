@@ -102,6 +102,7 @@ const FenceGeometry = (() => {
 
     const unsupported = points.flatMap((_, i) => supported[i] ? [] : [i]);
     let fields = [];
+    let outerBoundary = [];
     let fenceVertices = [];
     let counts = { n: fences.length, b: null, f: null, J: null, Jb: null, r: null };
     if (!conflicts.length) {
@@ -119,10 +120,11 @@ const FenceGeometry = (() => {
       }
       const regions = findFields(points, neighbors);
       fields = regions.fields;
+      outerBoundary = regions.outerBoundary;
       counts = countArrangement(fenceVertices, neighbors, regions);
     }
     return {
-      segments, unsupported, conflicts, fields, fenceVertices, counts,
+      segments, unsupported, conflicts, fields, outerBoundary, fenceVertices, counts,
       total: fields.reduce((sum, f) => sum + f.area, 0),
       valid: fences.length >= 3 && !unsupported.length && !conflicts.length
         && fields.length > 0 && fields.every(f => f.area <= 1 + AREA_EPS),
@@ -218,8 +220,14 @@ const FenceGeometry = (() => {
     return { vertices, paths };
   }
 
-  function exportLayout(fences, report) {
-    if (!report.valid) return '';
+  function exportLayout(fences, report, description = '') {
+    if (!report.valid) {
+      return JSON.stringify({
+        format: 'fence-lab-draft-v1',
+        ...(description && { description }),
+        fences: fences.map(({ x, y, a, names }) => ({ x, y: -y, angle: -a, names })),
+      }, null, 2);
+    }
     const { vertices, paths } = layoutVertices(fences, report);
     const encode = JSON.stringify;
     const vertexLines = [...vertices].map(([name, point]) => `    ${encode(name)}: ${encode(point)}`);
@@ -228,23 +236,54 @@ const FenceGeometry = (() => {
     // Midpoints and angles preserve the measured geometry at full precision on reimport.
     const poseLines = fences.map(({ x, y, a }) => `    ${encode([x, -y, -a])}`);
     return [
-      '{', '  "format": "fence-lab-v1",', '  "vertices": {', vertexLines.join(',\n'),
+      '{', '  "format": "fence-lab-v1",',
+      ...(description ? [`  "description": ${encode(description)},`] : []),
+      '  "vertices": {', vertexLines.join(',\n'),
       '  },', '  "fences": [', fenceLines.join(',\n'), '  ],', '  "poses": [',
       poseLines.join(',\n'), '  ]', '}',
     ].join('\n');
   }
 
-  function importLayout(code) {
+  function checkPrecision(fences) {
+    if (fences.some(fence => {
+      const [p, q] = endpoints(fence);
+      return !(Math.abs(distance(p, q) - 1) <= EPS);
+    })) throw new Error('The fence coordinates are outside the supported numerical precision.');
+    return fences;
+  }
+
+  function readLayout(code) {
     let data;
     try { data = JSON.parse(code); }
     catch { throw new Error('Paste a complete JSON layout code.'); }
+    const fences = importFences(data);
+    const description = typeof data.description === 'string' ? data.description : '';
+    return { fences, description };
+  }
+
+  function importFences(data) {
+    const validName = name => typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(name);
+    if (data?.format === 'fence-lab-draft-v1') {
+      if (!Array.isArray(data.fences)) throw new Error('This draft needs a list of fences.');
+      const fences = data.fences.map((fence, i) => {
+        if (!fence || ![fence.x, fence.y, fence.angle].every(Number.isFinite)) {
+          throw new Error(`Fence ${i + 1} needs a finite midpoint and angle.`);
+        }
+        const { x, y, angle, names } = fence;
+        if (names !== undefined && (!Array.isArray(names) || names.length !== 2 || !names.every(validName))) {
+          throw new Error(`Fence ${i + 1} needs two vertex names.`);
+        }
+        return { x, y: -y, a: -angle, names };
+      });
+      return checkPrecision(fences);
+    }
     if (data?.format !== 'fence-lab-v1') throw new Error('This is not a Fence Lab layout code.');
     if (!data.vertices || typeof data.vertices !== 'object' || Array.isArray(data.vertices)
         || !Array.isArray(data.fences)) throw new Error('The code needs vertices and a list of fences.');
     const vertices = new Map(Object.entries(data.vertices));
     const tuple = (value, size) => Array.isArray(value) && value.length === size && value.every(Number.isFinite);
     for (const [name, coordinate] of vertices) {
-      if (!/^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(name) || !tuple(coordinate, 2)) {
+      if (!validName(name) || !tuple(coordinate, 2)) {
         throw new Error('Each vertex needs a name and two finite coordinates.');
       }
     }
@@ -270,10 +309,7 @@ const FenceGeometry = (() => {
       const [midX, midY, angle] = poses[i];
       return { x: midX, y: -midY, a: -angle, names };
     });
-    if (fences.some(fence => {
-      const [p, q] = endpoints(fence);
-      return !(Math.abs(distance(p, q) - 1) <= EPS);
-    })) throw new Error('The fence coordinates are outside the supported numerical precision.');
+    checkPrecision(fences);
     const report = analyse(fences);
     if (!report.valid) throw new Error('This layout does not satisfy the fence rules.');
     const resolved = layoutVertices(fences, report);
@@ -342,7 +378,212 @@ const FenceGeometry = (() => {
       }
     }
     for (const field of fields) field.area = field.netArea;
+    fields.sort((a, b) => b.area - a.area);
     return { fields, outerBoundary };
+  }
+
+  function fenceFromEdge([start, end]) {
+    return fromStart(start.x, start.y, Math.atan2(end.y - start.y, end.x - start.x));
+  }
+
+  const chooseRandom = items => items[Math.floor(Math.random() * items.length)];
+
+  function along(a, b, fraction) {
+    return { x: a.x + fraction * (b.x - a.x), y: a.y + fraction * (b.y - a.y) };
+  }
+
+  function smallLayout(count) {
+    const a = { x: 0, y: 0 }, b = { x: 1, y: 0 };
+    if (count === 3) {
+      const c = { x: .5, y: Math.sqrt(3) / 2 };
+      return [[a, b], [b, c], [c, a]].map(fenceFromEdge);
+    }
+    const angle = Math.PI * (.25 + .5 * Math.random());
+    const d = { x: Math.cos(angle), y: Math.sin(angle) };
+    const c = { x: 1 + d.x, y: d.y };
+    return [[a, b], [b, c], [c, d], [d, a]].map(fenceFromEdge);
+  }
+
+  function turnLayout(fences) {
+    const heading = 2 * Math.PI * Math.random();
+    const xSign = Math.random() < .5 ? -1 : 1;
+    const c = Math.cos(heading), s = Math.sin(heading);
+    return fences.map(fence => ({
+      ...fence,
+      x: xSign * c * fence.x - s * fence.y,
+      y: xSign * s * fence.x + c * fence.y,
+      a: heading + (xSign < 0 ? Math.PI - fence.a : fence.a),
+    }));
+  }
+
+  function unitEndsOnSide(start, a, b) {
+    const span = distance(a, b);
+    if (span < EPS) return [];
+    const dx = (b.x - a.x) / span, dy = (b.y - a.y) / span;
+    const x = start.x - a.x, y = start.y - a.y;
+    const perpendicular = cross(dx, dy, x, y);
+    if (Math.abs(perpendicular) > 1) return [];
+    const center = dot(dx, dy, x, y);
+    const reach = Math.sqrt(1 - perpendicular ** 2);
+    return [center - reach, center + reach]
+      .filter(t => t >= -EPS && t <= span + EPS)
+      .map(t => along(a, b, Math.max(0, Math.min(1, t / span))));
+  }
+
+  function bendBetween(a, b, side) {
+    const length = distance(a, b);
+    if (length < EPS || length >= 2 - EPS) return null;
+    const height = side * Math.sqrt(1 - length ** 2 / 4);
+    return {
+      x: (a.x + b.x) / 2 + height * (a.y - b.y) / length,
+      y: (a.y + b.y) / 2 + height * (b.x - a.x) / length,
+    };
+  }
+
+  function randomFencePath(path, addedCount) {
+    const n = path.length;
+    const i = Math.floor(Math.random() * n);
+    const step = 1 + Math.floor(Math.random() * Math.min(5, n - 1));
+    const j = (i + n + (Math.random() < .5 ? step : -step)) % n;
+    const sample = k => along(path[k], path[(k + 1) % n], Math.random() < .2 ? 0 : .12 + .76 * Math.random());
+    const start = sample(i);
+    if (addedCount === 1) {
+      const end = chooseRandom(unitEndsOnSide(start, path[j], path[(j + 1) % n]));
+      return end ? [start, end] : null;
+    }
+
+    const end = sample(j);
+    let elbow = start;
+    if (addedCount === 3) {
+      const heading = Math.atan2(end.y - start.y, end.x - start.x) + (Math.random() - .5) * Math.PI;
+      elbow = { x: start.x + Math.cos(heading), y: start.y + Math.sin(heading) };
+    }
+    const bend = bendBetween(elbow, end, Math.random() < .5 ? -1 : 1);
+    if (!bend) return null;
+    return addedCount === 2 ? [start, bend, end] : [start, elbow, bend, end];
+  }
+
+  const pathEdges = path => path.slice(1).map((end, i) => [path[i], end]);
+
+  function staysOutside(edge, { segments, fields }) {
+    for (const segment of segments) {
+      if (conflict(edge, segment)) return false;
+      // Reject paths through old vertices so the interior of the edge stays in one region.
+      for (const point of segment) {
+        const { t, d } = project(point, edge);
+        if (t > EPS && t < 1 - EPS && Math.abs(d) <= EPS) return false;
+      }
+    }
+    const midpoint = along(edge[0], edge[1], .5);
+    return !fields.some(field => inside(midpoint, field.path) && !field.holes.some(hole => inside(midpoint, hole.path)));
+  }
+
+  function tryGrowth(path, fences, before, minArea = .035) {
+    if (!path) return null;
+    const edges = pathEdges(path);
+    if (!edges.every(edge => staysOutside(edge, before))) return null;
+    const next = [...fences, ...edges.map(fenceFromEdge)];
+    const report = analyse(next);
+    if (!report.valid || report.fields.length <= before.fields.length) return null;
+    const smallFields = fields => fields.filter(field => field.area < minArea).length;
+    return smallFields(report.fields) <= smallFields(before.fields) ? { fences: next, report } : null;
+  }
+
+  function patchOnSide(a, b, count) {
+    if (count === 2) {
+      const bend = bendBetween(a, b, 1);
+      return bend ? [a, bend, b] : null;
+    }
+    // An outer walk has the exterior on its left. Add a trapezoid with three unit sides.
+    const length = distance(a, b);
+    if (length < EPS) return null;
+    const dx = (b.x - a.x) / length, dy = (b.y - a.y) / length;
+    const extension = (1 - length) / 2;
+    const height = Math.sqrt(1 - extension ** 2);
+    const p = { x: a.x - extension * dx - height * dy, y: a.y - extension * dy + height * dx };
+    const q = { x: p.x + dx, y: p.y + dy };
+    return [a, p, q, b];
+  }
+
+  function growAlongOuterSide(fences, report, count) {
+    const path = report.outerBoundary[0].path;
+    const angle = 2 * Math.PI * Math.random();
+    for (let turn = 0; turn < 4; turn++) {
+      const heading = angle + turn * Math.PI / 2;
+      const x = Math.cos(heading), y = Math.sin(heading);
+      const score = p => dot(x, y, p.x, p.y);
+      const i = path.reduce((best, p, index) => score(p) > score(path[best]) ? index : best, 0);
+      const corner = path[i];
+      const previous = path[(i + path.length - 1) % path.length];
+      const next = path[(i + 1) % path.length];
+      for (const part of [.7, .45, .25, .12, .05]) {
+        const sides = [[along(corner, previous, part), corner], [corner, along(corner, next, part)]];
+        for (const [a, b] of sides) {
+          const joined = tryGrowth(patchOnSide(a, b, count), fences, report, .01);
+          if (joined) return joined;
+        }
+      }
+    }
+    return null;
+  }
+
+  function growOnClearSides(count) {
+    // If the search runs out of room, a three-fence patch leaves a parallel free edge.
+    // Add zero, one, or two two-fence caps at opposite ends to reach the exact count.
+    const startCount = count === 5 ? 3 : 4;
+    const fences = smallLayout(startCount);
+    const { path } = analyse(fences).outerBoundary[0];
+    const remaining = count - startCount;
+    const caps = (2 * remaining) % 3;
+    let front = path.slice(0, 2);
+    function addPatch([start, end], size) {
+      const a = along(start, end, .12 + .18 * Math.random());
+      const b = along(start, end, .70 + .18 * Math.random());
+      const patch = patchOnSide(a, b, size);
+      fences.push(...pathEdges(patch).map(fenceFromEdge));
+      return patch.slice(1, -1);
+    }
+    for (let left = remaining - 2 * caps; left > 0; left -= 3) front = addPatch(front, 3);
+    if (caps > 0) addPatch(front, 2);
+    if (caps === 2) addPatch(path.slice(2, 4), 2);
+    return turnLayout(fences);
+  }
+
+  function fencePoses(fences) {
+    return Float64Array.from(fences.flatMap(({ x, y, a }) => [x, y, a]));
+  }
+
+  function applyPoses(fences, values) {
+    return fences.map((fence, i) => ({
+      ...fence, x: values[3 * i], y: values[3 * i + 1], a: values[3 * i + 2],
+    }));
+  }
+
+  async function randomLayout(count, isActive = () => true) {
+    if (!Number.isSafeInteger(count) || count < 3 || count > 50 || !isActive()) return null;
+    const fits = size => size === count || count - size >= 2;
+    const initial = turnLayout(smallLayout(chooseRandom([3, 4].filter(fits))));
+    let current = { fences: initial, report: analyse(initial) };
+    if (!current.report.valid) return null;
+    const pause = pauseForUI();
+    while (current.fences.length < count) {
+      const { fences, report } = current;
+      const left = count - fences.length;
+      const sizes = [1, 2, 2, 3].filter(size => size === left || left - size >= 2);
+      let grown;
+      for (let attempt = 0; attempt < 48 && !grown; attempt++) {
+        await pause();
+        if (!isActive()) return null;
+        grown = tryGrowth(randomFencePath(report.outerBoundary[0].path, chooseRandom(sizes)), fences, report);
+      }
+      if (!grown) grown = growAlongOuterSide(fences, report, left === 3 ? 3 : 2);
+      if (!grown) {
+        const fallback = growOnClearSides(count);
+        return isActive() && analyse(fallback).valid ? fallback : null;
+      }
+      current = grown;
+    }
+    return isActive() && current.report.valid ? current.fences : null;
   }
 
   function contactChoices(segments, gap) {
@@ -370,7 +611,7 @@ const FenceGeometry = (() => {
     return { choices, exact };
   }
 
-  function contactPlans(choices, fixed, gap, limit) {
+  async function contactPlans(choices, fixed, gap, limit, pause) {
     const initial = { contacts: fixed, covered: new Set(), cost: 0 };
     for (const { p, q } of fixed) {
       initial.covered.add(p);
@@ -379,6 +620,8 @@ const FenceGeometry = (() => {
     const completed = new Map();
     let beam = [initial];
     while (beam.length && completed.size < limit) {
+      const wait = pause();
+      if (wait) await wait;
       const next = new Map();
       for (const state of beam) {
         let p = -1;
@@ -423,12 +666,13 @@ const FenceGeometry = (() => {
     return rhs;
   }
 
-  function fitContacts(fences, contacts, start = fences, cappedFields = []) {
+  async function fitContacts(fences, contacts, pause, start = fences, cappedFields = []) {
     const original = fences.flatMap(({ x, y, a }) => [x, y, a]);
     const read = v => fences.map((fence, i) => ({ ...fence, x: v[3 * i], y: v[3 * i + 1], a: v[3 * i + 2] }));
     let values = start.flatMap(({ x, y, a }) => [x, y, a]);
     function residuals(vector, weight) {
-      const segments = read(vector).map(endpoints);
+      const segments = fences.map((_, i) =>
+        endpoints({ x: vector[3 * i], y: vector[3 * i + 1], a: vector[3 * i + 2] }));
       const points = segments.flat();
       const result = [];
       for (const { p, q, target } of contacts) {
@@ -445,8 +689,10 @@ const FenceGeometry = (() => {
         const area = areaOf(field) + field.holes.reduce((sum, walk) => sum + areaOf(walk), 0);
         result.push(Math.max(0, area - 1));
       }
-      return result.concat(vector.map((value, i) =>
-        (value - original[i]) * weight * (i % 3 === 2 ? .5 : 1)));
+      for (const [i, value] of vector.entries()) {
+        result.push((value - original[i]) * weight * (i % 3 === 2 ? .5 : 1));
+      }
+      return result;
     }
     const norm = array => array.reduce((sum, x) => sum + x * x, 0);
     for (const weight of [.035, .001, .000001]) {
@@ -454,18 +700,30 @@ const FenceGeometry = (() => {
       for (let iter = 0; iter < 23; iter++) {
         const r = residuals(values, weight);
         if (r.slice(0, r.length - values.length).every(x => Math.abs(x) < EPS / 25)) break;
-        const columns = values.map((value, i) => {
+        const columns = [];
+        for (const [i, value] of values.entries()) {
           const step = 1e-5;
           values[i] = value + step;
           const forward = residuals(values, weight);
           values[i] = value - step;
           const backward = residuals(values, weight);
           values[i] = value;
-          return forward.map((x, j) => (x - backward[j]) / (2 * step));
-        });
-        const product = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
-        const matrix = columns.map((a, i) => columns.map((b, j) => product(a, b) + (i === j ? damping : 0)));
-        const delta = solveLinear(matrix, columns.map(column => -product(column, r)));
+          columns.push(forward.map((x, j) => (x - backward[j]) / (2 * step)));
+          const wait = pause();
+          if (wait) await wait;
+        }
+        const matrix = columns.map(() => new Float64Array(columns.length));
+        for (const [i, column] of columns.entries()) {
+          for (let j = 0; j < i; j++) {
+            const product = innerProduct(column, columns[j]);
+            matrix[i][j] = product;
+            matrix[j][i] = product;
+          }
+          matrix[i][i] = innerProduct(column, column) + damping;
+          const wait = pause();
+          if (wait) await wait;
+        }
+        const delta = solveLinear(matrix, columns.map(column => -innerProduct(column, r)));
         const trial = values.map((value, i) => value + delta[i]);
         if (norm(residuals(trial, weight)) < norm(r)) {
           values = trial;
@@ -479,7 +737,7 @@ const FenceGeometry = (() => {
     return read(values);
   }
 
-  function closeGaps(fences, gap) {
+  async function closeGaps(fences, gap, pause = pauseForUI()) {
     const before = analyse(fences);
     if (before.valid) return { status: 'closed', fences, report: before };
     if (fences.length < 3) return { status: 'tooFew' };
@@ -490,15 +748,15 @@ const FenceGeometry = (() => {
     const attempted = new Set();
     const beforePoints = before.segments.flat();
     for (const fixed of exact.length ? [exact, []] : [[]]) {
-      const plans = contactPlans(choices, fixed, gap, 18);
+      const plans = await contactPlans(choices, fixed, gap, 18, pause);
       for (const { contacts, key } of plans) {
         if (attempted.has(key)) continue;
         attempted.add(key);
-        let fitted = fitContacts(fences, contacts);
+        let fitted = await fitContacts(fences, contacts, pause);
         let report = analyse(fitted);
         if (!report.conflicts.length && !report.unsupported.length && report.fields.some(f => f.area > 1 + AREA_EPS)) {
           sawOversize = true;
-          fitted = fitContacts(fences, contacts, fitted, report.fields);
+          fitted = await fitContacts(fences, contacts, pause, fitted, report.fields);
           report = analyse(fitted);
         }
         if (!report.valid) continue;
@@ -509,7 +767,229 @@ const FenceGeometry = (() => {
     return { status: sawOversize ? 'oversize' : 'noFit' };
   }
 
-  return { analyse, closeGaps, endpoints, fromStart, inside, distance, project, exportLayout, importLayout, AREA_EPS };
+  function shapeKey({ fenceVertices, fields }) {
+    function boundaryKey({ ids }) {
+      // A directed edge occurs only once in a boundary walk, even at a cut vertex.
+      let first = 0;
+      for (let i = 1; i < ids.length; i++) {
+        if (ids[i] < ids[first] || (ids[i] === ids[first]
+          && ids[(i + 1) % ids.length] < ids[(first + 1) % ids.length])) first = i;
+      }
+      return ids.slice(first).concat(ids.slice(0, first)).join(',');
+    }
+    const fieldKeys = fields.map(field => [
+      boundaryKey(field), ...field.holes.map(boundaryKey).sort(),
+    ].join('|')).sort();
+    return JSON.stringify([fenceVertices, fieldKeys]);
+  }
+
+  function optimizationModel({ fenceVertices, fields }) {
+    const joints = [], throughContacts = [];
+    for (const [i, path] of fenceVertices.entries()) {
+      for (const [endpoint, vertex] of [[2 * i, path[0]], [2 * i + 1, path.at(-1)]]) {
+        if (endpoint !== vertex) joints.push([endpoint, vertex]);
+      }
+      for (const vertex of path.slice(1, -1)) throughContacts.push([vertex, i]);
+    }
+    const boundaries = fields.map(field => [field.ids, ...field.holes.map(hole => hole.ids)]);
+
+    return values => {
+      const row = () => new Float64Array(values.length);
+      const directions = fenceVertices.map((_, i) => ({
+        x: Math.cos(values[3 * i + 2]), y: Math.sin(values[3 * i + 2]),
+      }));
+      const points = directions.flatMap(({ x, y }, i) => [
+        { x: values[3 * i] - x / 2, y: values[3 * i + 1] - y / 2 },
+        { x: values[3 * i] + x / 2, y: values[3 * i + 1] + y / 2 },
+      ]);
+      function addEndpointGradient(gradient, endpoint, dx, dy) {
+        const fence = endpoint >> 1;
+        const direction = directions[fence];
+        const side = endpoint % 2 ? .5 : -.5;
+        gradient[3 * fence] += dx;
+        gradient[3 * fence + 1] += dy;
+        gradient[3 * fence + 2] += side * cross(direction.x, direction.y, dx, dy);
+      }
+
+      const constraints = [];
+      for (const [p, q] of joints) {
+        const x = row(), y = row();
+        addEndpointGradient(x, p, 1, 0);
+        addEndpointGradient(x, q, -1, 0);
+        addEndpointGradient(y, p, 0, 1);
+        addEndpointGradient(y, q, 0, -1);
+        constraints.push(
+          { value: points[p].x - points[q].x, gradient: x },
+          { value: points[p].y - points[q].y, gradient: y },
+        );
+      }
+      for (const [p, fence] of throughContacts) {
+        const i = 3 * fence;
+        const { x, y } = directions[fence];
+        const dx = points[p].x - values[i], dy = points[p].y - values[i + 1];
+        const gradient = row();
+        addEndpointGradient(gradient, p, -y, x);
+        gradient[i] += y;
+        gradient[i + 1] -= x;
+        gradient[i + 2] -= dot(x, y, dx, dy);
+        constraints.push({ value: cross(x, y, dx, dy), gradient });
+      }
+
+      const areas = boundaries.map(walks => {
+        let value = 0;
+        const gradient = row();
+        for (const ids of walks) {
+          const path = ids.map(id => points[id]);
+          value += polygonArea(path); // Hole walks are oriented in the opposite direction.
+          for (const [i, vertex] of ids.entries()) {
+            const p = path[(i + path.length - 1) % path.length], q = path[(i + 1) % path.length];
+            addEndpointGradient(gradient, vertex, (q.y - p.y) / 2, (p.x - q.x) / 2);
+          }
+        }
+        return { value, gradient };
+      });
+      return { constraints, areas };
+    };
+  }
+
+  function innerProduct(a, b) {
+    let sum = 0;
+    for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
+    return sum;
+  }
+
+  function addScaled(target, source, scale) {
+    for (let i = 0; i < target.length; i++) target[i] += source[i] * scale;
+  }
+
+  function improvingDirection({ constraints, areas }, size) {
+    // Remove directions that would break a contact to first order.
+    const normals = [];
+    function tangent(gradient) {
+      const vector = gradient.slice();
+      for (const normal of normals) addScaled(vector, normal, -innerProduct(normal, vector));
+      return vector;
+    }
+    for (const { gradient } of constraints) {
+      const normal = tangent(tangent(gradient));
+      const length = Math.sqrt(innerProduct(normal, normal));
+      if (length > 1e-8) normals.push(normal.map(x => x / length));
+    }
+    const totalGradient = new Float64Array(size);
+    for (const { gradient } of areas) addScaled(totalGradient, gradient, 1);
+    const direction = tangent(totalGradient);
+
+    // At a full field, only discard the part of the direction that would enlarge it.
+    // Iterating the nonnegative multipliers handles several caps on shared fences.
+    const caps = areas.filter(({ value }) => value >= 1 - 1e-7).map(({ gradient }) => {
+      const normal = tangent(gradient);
+      return { normal, size: innerProduct(normal, normal), multiplier: 0 };
+    }).filter(cap => cap.size > 1e-14);
+    for (let sweep = 0; sweep < 16; sweep++) {
+      let change = 0;
+      for (const cap of caps) {
+        const next = Math.max(0, cap.multiplier + innerProduct(direction, cap.normal) / cap.size);
+        const delta = next - cap.multiplier;
+        addScaled(direction, cap.normal, -delta);
+        cap.multiplier = next;
+        change = Math.max(change, Math.abs(delta));
+      }
+      if (change < 1e-9) break;
+    }
+    return direction;
+  }
+
+  async function restoreConstraints(start, model, pause) {
+    const values = start.slice();
+    // Correct the trial with damped least squares in the space of the constraint rows.
+    for (let iteration = 0; iteration < 10; iteration++) {
+      const { constraints, areas } = model(values);
+      for (const { value, gradient } of areas) {
+        if (value > 1) constraints.push({ value: value - 1, gradient });
+      }
+      if (constraints.every(({ value }) => Math.abs(value) < 1e-9)) return values;
+      const matrix = constraints.map(({ gradient: a }, i) =>
+        constraints.map(({ gradient: b }, j) => innerProduct(a, b) + (i === j ? 1e-8 : 0)));
+      const weights = solveLinear(matrix, constraints.map(({ value }) => -value));
+      if (!weights.every(Number.isFinite)) break;
+      for (const [i, { gradient }] of constraints.entries()) addScaled(values, gradient, weights[i]);
+      await pause();
+    }
+    return null;
+  }
+
+  function pauseForUI() {
+    let lastPause = performance.now();
+    return () => {
+      if (performance.now() - lastPause < 16) return null;
+      return new Promise(resolve => setTimeout(() => {
+        lastPause = performance.now();
+        resolve();
+      }, 0));
+    };
+  }
+
+  async function optimizeLayout(fences, before = analyse(fences)) {
+    if (!before.valid) return { status: 'invalid' };
+    const minGain = 1e-6;
+    if (before.fields.length - before.total < minGain) return { status: 'unchanged' };
+
+    const originalPoints = before.segments.flat();
+    const shape = shapeKey(before);
+    const model = optimizationModel(before);
+    let values = fencePoses(fences);
+    let bestFences = fences, bestArea = before.total;
+    const pause = pauseForUI();
+
+    for (let iteration = 0; iteration < 12; iteration++) {
+      const direction = improvingDirection(model(values), values.length);
+      let speed = 0;
+      for (let i = 0; i < direction.length; i += 3) {
+        speed = Math.max(speed, Math.hypot(direction[i], direction[i + 1]) + Math.abs(direction[i + 2]) / 2);
+      }
+      if (!(speed > 1e-7)) break;
+
+      let improved = false;
+      for (let step = .07; step >= .00025; step /= 2) {
+        await pause();
+        const trial = await restoreConstraints(
+          values.map((value, i) => value + step * direction[i] / speed), model, pause,
+        );
+        if (!trial) continue;
+        const candidate = applyPoses(fences, trial);
+        const nearby = candidate.flatMap(endpoints).every((point, i) => distance(point, originalPoints[i]) <= .1);
+        if (!nearby) continue;
+        const report = analyse(candidate);
+        if (!report.valid || report.total <= bestArea + 1e-8 || shapeKey(report) !== shape) continue;
+        values = trial;
+        bestFences = candidate;
+        bestArea = report.total;
+        improved = true;
+        break;
+      }
+      if (!improved) break;
+    }
+    const gain = bestArea - before.total;
+    return gain >= minGain ? { status: 'success', fences: bestFences, gain } : { status: 'unchanged' };
+  }
+
+  return {
+    analyse, closeGaps, optimizeLayout, randomLayout, endpoints, fromStart, inside, distance, project, exportLayout, readLayout,
+    importLayout: code => readLayout(code).fences,
+    AREA_EPS,
+  };
 })();
 
 if (typeof module !== 'undefined') module.exports = FenceGeometry;
+
+// The site reuses this file in a worker so the slower gap search stays off the UI thread.
+if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
+  self.onmessage = async ({ data: { fences, gap } }) => {
+    try {
+      const result = await FenceGeometry.closeGaps(fences, gap, () => null);
+      self.postMessage({ result });
+    } catch (error) {
+      self.postMessage({ error: String(error) });
+    }
+  };
+}

@@ -26,15 +26,42 @@
         <details id="examples">
           <summary class="button">Examples <span aria-hidden="true">⌄</span></summary>
           <div class="example-menu">
-            <button data-example="triangle">Equilateral triangle <span>3 fences</span></button>
-            <button data-example="square">Unit square <span>4 fences</span></button>
-            <button data-example="optimum">Six-fence optimum <span>6 fences</span></button>
-            <button data-example="double">Adjacent squares <span>7 fences</span></button>
-            <button data-example="draft">Squares with gaps <span>7 fences</span></button>
-            <button data-example="tee">T-junctions <span>7 fences</span></button>
+            <div class="example-group" role="group" aria-labelledby="optimal-examples">
+              <div class="example-heading" id="optimal-examples">Optimal / Proposed Optimal</div>
+              <button data-example="triangle">Equilateral triangle <span>3 fences</span></button>
+              <button data-example="square">Unit square <span>4 fences</span></button>
+              <button data-example="optimum">Six-fence optimum <span>6 fences</span></button>
+              <button data-example="double">Adjacent squares <span>7 fences</span></button>
+              <button data-example="candidate">Eight-fence candidate <span>8 fences</span></button>
+            </div>
+            <div class="example-group" role="group" aria-labelledby="other-examples">
+              <div class="example-heading" id="other-examples">Other examples</div>
+              <button data-example="blueOne">5 fences example 1</button>
+              <button data-example="blueTwo">5 fences example 2</button>
+              <button data-example="fourOne">6 fences example 1</button>
+              <button data-example="fourThree">6 fences example 2</button>
+              <button data-example="threeOne">6 fences example 3</button>
+              <button data-example="threeTwo">6 fences example 4</button>
+              <button data-example="threeHull">6 fences example 5</button>
+            </div>
           </div>
         </details>
         <button class="button" id="blank"><span class="icon" aria-hidden="true">+</span> Blank board</button>
+        <form id="random-form">
+          <button class="button" id="show-random" type="submit" aria-label="Random Layout">
+            <span class="roll-label">Random Layout</span>
+            <span class="rolling-label" aria-hidden="true">Rolling…</span>
+          </button>
+          <div class="random-count-control">
+            <label for="random-count">n=</label>
+            <input id="random-count" type="number" inputmode="numeric" min="3" max="50" step="1" value="8"
+              aria-label="Number of fences for Random Layout" title="3–50 fences" required>
+            <div class="random-stepper">
+              <button id="random-count-up" type="button" aria-label="Increase fence count"><span aria-hidden="true">▲</span></button>
+              <button id="random-count-down" type="button" aria-label="Decrease fence count"><span aria-hidden="true">▼</span></button>
+            </div>
+          </div>
+        </form>
         <button class="button" id="show-layout">Layout code</button>
       </div>
     </div>
@@ -44,7 +71,7 @@
           <div class="tools" role="group" aria-label="Drawing tools">
             <button class="tool" data-tool="move" aria-pressed="true" title="Select or move (V)"><span aria-hidden="true">↖</span> Select</button>
             <button class="tool" data-tool="draw" aria-pressed="false" title="Draw (D)"><span aria-hidden="true">╱</span> Draw fence</button>
-            <button class="tool" data-tool="pan" aria-pressed="false" title="Pan (H)"><span aria-hidden="true">✥</span> Pan</button>
+            <button class="tool" data-tool="remove" aria-pressed="false">Remove fence</button>
           </div>
           <div class="edit-tools" role="group" aria-label="Edit history">
             <button class="icon-button" id="undo" aria-label="Undo" title="Undo (Ctrl+Z)">↶</button>
@@ -64,37 +91,54 @@
           </div>
           <div class="board-controls">
             <div class="scale-key"><span id="scale-line"></span>1 unit</div>
-            <div class="zoom" role="group" aria-label="Board zoom">
+            <div class="zoom" id="zoom-controls" role="group" aria-label="Board zoom">
               <button class="icon-button" id="zoom-out" aria-label="Zoom out">−</button>
               <button class="icon-button" id="zoom-in" aria-label="Zoom in">+</button>
+              <label class="zoom-scale" title="Set how many pixels one fence unit spans">
+                <span>1 unit =</span>
+                <input id="zoom-scale" type="number" inputmode="decimal" min="10" max="550" step="any" value="160"
+                  aria-label="Pixels per fence unit">
+                <span>px</span>
+              </label>
               <button class="icon-button fit" id="fit" aria-label="Fit fences in view" title="Fit fences in view">⤢</button>
             </div>
           </div>
         </div>
         <div class="board-footer">
-          <span id="tool-hint">Drag a fence to move it, or drag the background to pan. Scroll to zoom.</span>
-          <span class="endpoint-key"><i></i> Open endpoint</span>
+          <span id="tool-hint">Drag a fence to move it or the background to pan. Right-click a fence to remove it. Scroll to zoom.</span>
+          <label class="field-numbers-toggle">
+            <input type="checkbox" id="show-field-numbers" aria-controls="field-overlay" checked>
+            Show field numbers
+          </label>
         </div>
+        <p class="board-note" id="example-note" hidden></p>
       </section>
       <aside class="sidebar" aria-label="Area, gap controls, and counts">
-        <section class="results" aria-labelledby="area-title">
+        <section class="snap" aria-label="Layout actions">
+          <button class="primary" id="close"><span aria-hidden="true">⤧</span> Close gaps &amp; measure</button>
+          <button class="button" id="optimize" disabled>Optimize</button>
+          <p id="feedback" class="feedback" role="status" hidden></p>
+        </section>
+        <section class="results" aria-label="Area results">
           <div class="result-hero">
-            <h2 id="area-title">Total enclosed area</h2>
-            <div class="total"><strong id="total">0.0000</strong><span>units²</span></div>
+            <div id="total-area" hidden>
+              <h2>Total enclosed area</h2>
+              <div class="total"><strong id="total"></strong><span>units²</span></div>
+            </div>
             <p id="score-status"></p>
+            <div class="area-comparison">
+              <p class="comparison-count">Fence numbers = <strong id="comparison-count">0</strong></p>
+              <dl class="area-benchmark">
+                <dt id="benchmark-label">Proposed maximum</dt>
+                <dd id="benchmark-value">—</dd>
+              </dl>
+              <a id="benchmark-source" href="https://erich-friedman.github.io/packing/fence/" hidden>Friedman’s table</a>
+            </div>
           </div>
           <div class="result-body">
             <div class="field-heading"><h3>Field areas</h3><span>Limit 1 unit² each</span></div>
             <div id="field-list"></div>
           </div>
-        </section>
-        <section class="snap" aria-labelledby="snap-title">
-          <h2 id="snap-title">Close gaps</h2>
-          <p>Adjust nearby fences to make the endpoints meet.</p>
-          <label for="tolerance">Gap tolerance <output id="tolerance-value" for="tolerance">0.18 units</output></label>
-          <input type="range" min="0.04" max="0.4" step="0.01" value="0.18" id="tolerance">
-          <button class="primary" id="close"><span aria-hidden="true">⤧</span> Close gaps &amp; measure</button>
-          <p id="feedback" class="feedback" role="status" hidden></p>
         </section>
         <section class="arrangement-stats" aria-labelledby="stats-title">
           <h2 id="stats-title">Arrangement counts</h2>
@@ -126,9 +170,11 @@
       <li>Every bounded field has area at most one square unit. Separate groups of fences are allowed.</li>
     </ul>
     <h3>Drawing and measuring</h3>
-    <p>Drag to draw. In Select mode, drag a fence to move it, drag either end to rotate it, or drag the background to pan. Pinch with two fingers or use the mouse wheel to zoom. Click or tap a field label to see its area. Hold Shift while drawing or rotating for 15° steps.</p>
-    <p>Close gaps searches for a valid arrangement close to your sketch.</p>
-    <p>Use Tab to cycle through fences and the arrow keys to move the selected fence. Press the left square bracket key <kbd>[</kbd> to turn it counterclockwise or the right square bracket key <kbd>]</kbd> to turn it clockwise. These keys are usually just to the right of P. Press Delete to remove the selected fence.</p>
+    <p>Drag to draw a fence. Choose Remove fence and click or tap the fence you want to delete. You can also right-click a fence. In Select mode, drag a fence to move it, drag either end to rotate it, or drag the background to pan. Pinch with two fingers or use the mouse wheel to zoom. Click or tap a field label to see its area. Hold Shift while drawing or rotating for 15° steps.</p>
+    <p>Orange dots mark open endpoints. Close gaps searches for a valid arrangement near your sketch. A failed search can mean the sketch needs a small adjustment. The board saves your latest edit in this browser. Use Layout code to keep or share a separate copy.</p>
+    <h3>Reading the counts</h3>
+    <p>At a J-junction all incident fences end. At a T-junction one fence passes through. A reflex boundary T-junction is a T-junction where the outer boundary turns inward. A cyclic block is a maximal 2-connected part containing a cycle. The manuscript counts physical fences separately from graph edges split at junctions.</p>
+    <p>With the board focused, use Page Up or Page Down to select a fence and the arrow keys to move it. Press the left square bracket key <kbd>[</kbd> to turn it counterclockwise or the right square bracket key <kbd>]</kbd> to turn it clockwise. These keys are usually just to the right of P. Press Delete to remove the selected fence.</p>
   </dialog>
   <dialog id="layout-dialog" aria-labelledby="layout-title">
     <div class="dialog-heading"><h2 id="layout-title">Layout code</h2><button class="icon-button" id="hide-layout" aria-label="Close layout code">×</button></div>
@@ -137,9 +183,10 @@
       <button class="tool" id="import-code" aria-pressed="false">Import</button>
     </div>
     <div id="export-panel">
-      <p id="export-empty" hidden>A valid layout is needed to generate a code.</p>
       <div id="export-ready">
         <p id="code-guide">Coordinates use [x, y], with y increasing upward. Each fence lists its vertices in order, including any junctions between its ends. The saved positions and angles preserve the layout when imported.</p>
+        <label for="layout-description">Description (optional)</label>
+        <textarea id="layout-description" rows="2" placeholder="Add a note to share with this layout."></textarea>
         <textarea class="layout-text" id="export-value" aria-label="Exported layout code" aria-describedby="code-guide" readonly wrap="off" spellcheck="false"></textarea>
         <button class="primary" id="copy-code">Copy layout code</button>
       </div>
